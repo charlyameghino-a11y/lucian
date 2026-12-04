@@ -5,7 +5,9 @@
   "engines": { "node": ">=20" },
   "scripts": {
     "start": "node internal-api.mjs",
-    "check": "node --check internal-api.mjs && node --check lib/db.mjs"
+    "start:webhook": "node resend-webhook-server.mjs",
+    "check": "node --check internal-api.mjs && node --check resend-webhook-server.mjs && node --check lib/db.mjs && node --check lib/resend-webhook.mjs",
+    "test": "node --test --test-concurrency=1 test/*.test.mjs"
   },
   "dependencies": { "pg": "^8.13.1" }
 }
