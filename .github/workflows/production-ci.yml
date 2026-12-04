@@ -1,23 +1,15 @@
 name: Production CI
-
 on:
   push:
     branches: [main, recovery/postgres-n8n-production]
-    paths:
-      - 'production/**'
-      - '.github/workflows/production-ci.yml'
+    paths: ['production/**', '.github/workflows/production-ci.yml']
   pull_request:
-    paths:
-      - 'production/**'
-      - '.github/workflows/production-ci.yml'
-
+    paths: ['production/**', '.github/workflows/production-ci.yml']
 permissions:
   contents: read
-
 concurrency:
   group: production-ci-${{ github.ref }}
   cancel-in-progress: true
-
 jobs:
   test:
     runs-on: ubuntu-latest
@@ -29,13 +21,10 @@ jobs:
           POSTGRES_DB: lucian_test
           POSTGRES_USER: lucian
           POSTGRES_PASSWORD: test-password
-        ports:
-          - 5432:5432
+        ports: ['5432:5432']
         options: >-
           --health-cmd "pg_isready -U lucian -d lucian_test"
-          --health-interval 10s
-          --health-timeout 5s
-          --health-retries 5
+          --health-interval 10s --health-timeout 5s --health-retries 5
     defaults:
       run:
         working-directory: production
@@ -45,16 +34,12 @@ jobs:
       RESEND_WEBHOOK_SECRET: whsec_bHVjaWFuLWNpLXdlYmhvb2stc2VjcmV0LTMyLWJ5dGVz
       NODE_ENV: test
     steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-      - name: Setup Node
-        uses: actions/setup-node@v4
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
         with:
           node-version: '20'
-          cache: npm
-          cache-dependency-path: production/package-lock.json
       - name: Install dependencies
-        run: npm ci
+        run: npm install --ignore-scripts
       - name: Syntax checks
         run: npm run check
       - name: Apply PostgreSQL migration
@@ -73,24 +58,20 @@ jobs:
             if (workflow.active !== false) throw new Error(`Workflow debe importarse desactivado: ${file}`);
           }
           NODE
-
   docker:
     runs-on: ubuntu-latest
     timeout-minutes: 20
-    permissions:
-      contents: read
     steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-      - name: Create non-production validation secrets
+      - uses: actions/checkout@v4
+      - name: Create validation secrets
         working-directory: production
         run: |
           mkdir -p secrets
-          printf '%s' 'test-password' > secrets/postgres_password.txt
+          printf '%s' test-password > secrets/postgres_password.txt
           printf '%s' 'postgresql://lucian:test-password@postgres:5432/lucian' > secrets/database_url.txt
-          printf '%s' 'ci-token' > secrets/lucian_internal_token.txt
-          printf '%s' 'whsec_bHVjaWFuLWNpLXdlYmhvb2stc2VjcmV0LTMyLWJ5dGVz' > secrets/resend_webhook_secret.txt
-          printf '%s' 'ci-encryption-key-32-bytes-minimum' > secrets/n8n_encryption_key.txt
+          printf '%s' ci-token > secrets/lucian_internal_token.txt
+          printf '%s' whsec_bHVjaWFuLWNpLXdlYmhvb2stc2VjcmV0LTMyLWJ5dGVz > secrets/resend_webhook_secret.txt
+          printf '%s' ci-encryption-key-32-bytes-minimum > secrets/n8n_encryption_key.txt
           cp .env.example .env
           sed -i 's/LUCIAN_INTERNAL_TOKEN=REEMPLAZAR/LUCIAN_INTERNAL_TOKEN=ci-token/' .env
           sed -i 's/RESEND_API_KEY=REEMPLAZAR/RESEND_API_KEY=re_ci_placeholder/' .env
@@ -100,7 +81,6 @@ jobs:
       - name: Build custom services
         working-directory: production
         run: docker compose build lucian-api resend-webhook
-
   security:
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -108,11 +88,8 @@ jobs:
       contents: read
       security-events: write
     steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-      - name: Initialize CodeQL
-        uses: github/codeql-action/init@v3
+      - uses: actions/checkout@v4
+      - uses: github/codeql-action/init@v3
         with:
           languages: javascript-typescript
-      - name: Perform CodeQL analysis
-        uses: github/codeql-action/analyze@v3
+      - uses: github/codeql-action/analyze@v3
