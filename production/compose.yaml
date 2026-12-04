@@ -1,5 +1,4 @@
 name: lucian-production
-
 services:
   postgres:
     image: postgres:16.6-alpine
@@ -9,9 +8,7 @@ services:
       POSTGRES_USER: ${POSTGRES_USER:-lucian}
       POSTGRES_PASSWORD_FILE: /run/secrets/postgres_password
     secrets: [postgres_password]
-    volumes:
-      - postgres_data:/var/lib/postgresql/data
-      - ./migrations:/docker-entrypoint-initdb.d:ro
+    volumes: [postgres_data:/var/lib/postgresql/data, ./migrations:/docker-entrypoint-initdb.d:ro]
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-lucian} -d ${POSTGRES_DB:-lucian}"]
       interval: 10s
@@ -20,11 +17,8 @@ services:
       start_period: 20s
     networks: [backend]
     security_opt: [no-new-privileges:true]
-
   lucian-api:
-    build:
-      context: ..
-      dockerfile: production/Dockerfile
+    build: { context: .., dockerfile: production/Dockerfile }
     command: ["node", "internal-api.mjs"]
     restart: unless-stopped
     init: true
@@ -34,9 +28,7 @@ services:
       DATABASE_URL_FILE: /run/secrets/database_url
       LUCIAN_INTERNAL_TOKEN_FILE: /run/secrets/lucian_internal_token
     secrets: [database_url, lucian_internal_token]
-    depends_on:
-      postgres:
-        condition: service_healthy
+    depends_on: { postgres: { condition: service_healthy } }
     healthcheck:
       test: ["CMD", "node", "-e", "fetch('http://<scrubbed-url-domain>/health/live').then(r=>{if(!r.ok)process.exit(1)}).catch(()=>process.exit(1))"]
       interval: 30s
@@ -47,11 +39,8 @@ services:
     read_only: true
     tmpfs: [/tmp]
     security_opt: [no-new-privileges:true]
-
   resend-webhook:
-    build:
-      context: ..
-      dockerfile: production/Dockerfile
+    build: { context: .., dockerfile: production/Dockerfile }
     command: ["node", "resend-webhook-server.mjs"]
     restart: unless-stopped
     init: true
@@ -61,9 +50,7 @@ services:
       DATABASE_URL_FILE: /run/secrets/database_url
       RESEND_WEBHOOK_SECRET_FILE: /run/secrets/resend_webhook_secret
     secrets: [database_url, resend_webhook_secret]
-    depends_on:
-      postgres:
-        condition: service_healthy
+    depends_on: { postgres: { condition: service_healthy } }
     healthcheck:
       test: ["CMD", "node", "-e", "fetch('http://<scrubbed-url-domain>/health/live').then(r=>{if(!r.ok)process.exit(1)}).catch(()=>process.exit(1))"]
       interval: 30s
@@ -74,7 +61,6 @@ services:
     read_only: true
     tmpfs: [/tmp]
     security_opt: [no-new-privileges:true]
-
   n8n:
     image: n8nio/n8n:${N8N_VERSION:-2.49.9}
     restart: unless-stopped
@@ -99,59 +85,33 @@ services:
       EXECUTIONS_DATA_PRUNE: "true"
       EXECUTIONS_DATA_MAX_AGE: 336
       LUCIAN_INTERNAL_URL: http://<scrubbed-url-domain>
-      LUCIAN_INTERNAL_TOKEN_FILE: /run/secrets/lucian_internal_token
-      RESEND_API_KEY_FILE: /run/secrets/resend_api_key
-    secrets: [postgres_password, n8n_encryption_key, lucian_internal_token, resend_api_key]
+      LUCIAN_INTERNAL_TOKEN: ${LUCIAN_INTERNAL_TOKEN}
+      RESEND_API_KEY: ${RESEND_API_KEY}
+    secrets: [postgres_password, n8n_encryption_key]
     volumes: [n8n_data:/home/node/.n8n]
     depends_on:
-      postgres:
-        condition: service_healthy
-      lucian-api:
-        condition: service_healthy
+      postgres: { condition: service_healthy }
+      lucian-api: { condition: service_healthy }
     networks: [backend, edge]
     security_opt: [no-new-privileges:true]
-
   caddy:
     image: caddy:2.9-alpine
     restart: unless-stopped
-    environment:
-      LUCIAN_DOMAIN: ${LUCIAN_DOMAIN}
-      N8N_DOMAIN: ${N8N_DOMAIN}
-      ACME_EMAIL: ${ACME_EMAIL}
+    environment: { LUCIAN_DOMAIN: "${LUCIAN_DOMAIN}", N8N_DOMAIN: "${N8N_DOMAIN}", ACME_EMAIL: "${ACME_EMAIL}" }
     ports: ["80:80", "443:443", "443:443/udp"]
-    volumes:
-      - ./Caddyfile:/etc/caddy/Caddyfile:ro
-      - caddy_data:/data
-      - caddy_config:/config
+    volumes: [./Caddyfile:/etc/caddy/Caddyfile:ro, caddy_data:/data, caddy_config:/config]
     depends_on:
-      resend-webhook:
-        condition: service_healthy
-      n8n:
-        condition: service_started
+      resend-webhook: { condition: service_healthy }
+      n8n: { condition: service_started }
     networks: [edge]
     security_opt: [no-new-privileges:true]
-
 networks:
-  backend:
-    internal: true
-  edge:
-
-volumes:
-  postgres_data:
-  n8n_data:
-  caddy_data:
-  caddy_config:
-
+  backend: { internal: true }
+  edge: {}
+volumes: { postgres_data: {}, n8n_data: {}, caddy_data: {}, caddy_config: {} }
 secrets:
-  postgres_password:
-    file: ./secrets/postgres_password.txt
-  database_url:
-    file: ./secrets/database_url.txt
-  lucian_internal_token:
-    file: ./secrets/lucian_internal_token.txt
-  resend_api_key:
-    file: ./secrets/resend_api_key.txt
-  resend_webhook_secret:
-    file: ./secrets/resend_webhook_secret.txt
-  n8n_encryption_key:
-    file: ./secrets/n8n_encryption_key.txt
+  postgres_password: { file: ./secrets/postgres_password.txt }
+  database_url: { file: ./secrets/database_url.txt }
+  lucian_internal_token: { file: ./secrets/lucian_internal_token.txt }
+  resend_webhook_secret: { file: ./secrets/resend_webhook_secret.txt }
+  n8n_encryption_key: { file: ./secrets/n8n_encryption_key.txt }
