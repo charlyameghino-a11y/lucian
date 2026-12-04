@@ -1,0 +1,145 @@
+name: Production CI
+on:
+  push:
+    branches: [main, recovery/postgres-n8n-production]
+    paths: ['production/**', '.github/workflows/production-ci.yml']
+  pull_request:
+    paths: ['production/**', '.github/workflows/production-ci.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: production-ci-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    services:
+      postgres:
+        image: postgres:16.6-alpine
+        env: { POSTGRES_DB: lucian_test, POSTGRES_USER: lucian, POSTGRES_PASSWORD: test-password }
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd "pg_isready -U lucian -d lucian_test"
+          --health-interval 10s --health-timeout 5s --health-retries 5
+    defaults: { run: { working-directory: production } }
+    env:
+      DATABASE_URL: postgresql://lucian:test-password@127.0.0.1:5432/lucian_test
+      LUCIAN_INTERNAL_TOKEN: ci-internal-token-not-for-production
+      RESEND_WEBHOOK_SECRET: whsec_bHVjaWFuLWNpLXdlYmhvb2stc2VjcmV0LTMyLWJ5dGVz
+      NODE_ENV: test
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: '20' }
+      - run: npm install --ignore-scripts
+      - run: npm run check
+      - run: psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f migrations/001_lucian.sql
+      - run: npm test
+      - run: npm audit --omit=dev --audit-level=high
+      - name: Validate workflow JSON
+        run: |
+          node - <<'NODE'
+          import fs from 'node:fs';
+          for (const file of fs.readdirSync('n8n').filter((name) => name.endsWith('.json'))) {
+            const workflow = JSON.parse(fs.readFileSync(`n8n/${file}`, 'utf8'));
+            if (!workflow.name || !Array.isArray(workflow.nodes) || !workflow.connections) throw new Error(`Workflow invalido: ${file}`);
+            if (workflow.active !== false) throw new Error(`Workflow debe importarse desactivado: ${file}`);
+          }
+          NODE
+  restore:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    services:
+      postgres:
+        image: postgres:16.6-alpine
+        env: { POSTGRES_DB: postgres, POSTGRES_USER: lucian, POSTGRES_PASSWORD: test-password }
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd "pg_isready -U lucian -d postgres"
+          --health-interval 10s --health-timeout 5s --health-retries 5
+    defaults: { run: { working-directory: production } }
+    env: { PGHOST: 127.0.0.1, PGPORT: 5432, PGUSER: lucian, PGPASSWORD: test-password }
+    steps:
+      - uses: actions/checkout@v4
+      - name: Execute full dump and restore test
+        run: sh test-restore.sh
+  restore-alert:
+    if: ${{ always() }}
+    needs: [restore]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - name: Create, update, or close restore alert
+        uses: actions/github-script@v7
+        env:
+          RESTORE_RESULT: ${{ needs.restore.result }}
+        with:
+          script: |
+            const owner = context.repo.owner;
+            const repo = context.repo.repo;
+            const label = 'restore-failure';
+            try {
+              await github.rest.issues.createLabel({ owner, repo, name: label, color: 'B60205', description: 'La prueba automatica de restauracion ha fallado' });
+            } catch (error) {
+              if (error.status !== 422) throw error;
+            }
+            const { data: issues } = await github.rest.issues.listForRepo({ owner, repo, state: 'open', labels: label, per_page: 100 });
+            const runUrl = `${context.serverUrl}/${owner}/${repo}/actions/runs/${context.runId}`;
+            if (process.env.RESTORE_RESULT === 'failure') {
+              const body = [
+                'La prueba automatica de backup y restauracion ha fallado.',
+                '',
+                `- Rama o referencia: ${context.ref}`,
+                `- Commit: ${context.sha}`,
+                `- Actor: ${context.actor}`,
+                `- Ejecucion: ${runUrl}`,
+                '',
+                'No fusionar ni desplegar hasta corregir el restore y obtener una ejecucion verde.'
+              ].join('\n');
+              if (issues.length) {
+                await github.rest.issues.createComment({ owner, repo, issue_number: issues[0].number, body });
+              } else {
+                await github.rest.issues.create({ owner, repo, title: 'ALERTA: fallo en la restauracion automatica', body, labels: [label] });
+              }
+            } else if (process.env.RESTORE_RESULT === 'success' && issues.length) {
+              for (const issue of issues) {
+                await github.rest.issues.createComment({ owner, repo, issue_number: issue.number, body: `La prueba de restauracion se recupero correctamente. Ejecucion: ${runUrl}` });
+                await github.rest.issues.update({ owner, repo, issue_number: issue.number, state: 'closed', state_reason: 'completed' });
+              }
+            }
+  docker:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: Create validation secrets
+        working-directory: production
+        run: |
+          mkdir -p secrets
+          printf '%s' test-password > secrets/postgres_password.txt
+          printf '%s' 'postgresql://lucian:test-password@postgres:5432/lucian' > secrets/database_url.txt
+          printf '%s' ci-token > secrets/lucian_internal_token.txt
+          printf '%s' whsec_bHVjaWFuLWNpLXdlYmhvb2stc2VjcmV0LTMyLWJ5dGVz > secrets/resend_webhook_secret.txt
+          printf '%s' ci-encryption-key-32-bytes-minimum > secrets/n8n_encryption_key.txt
+          cp .env.example .env
+          sed -i 's/LUCIAN_INTERNAL_TOKEN=REEMPLAZAR/LUCIAN_INTERNAL_TOKEN=ci-token/' .env
+          sed -i 's/RESEND_API_KEY=REEMPLAZAR/RESEND_API_KEY=re_ci_placeholder/' .env
+      - name: Validate Compose
+        working-directory: production
+        run: docker compose config --quiet
+      - name: Build custom services
+        working-directory: production
+        run: docker compose build lucian-api resend-webhook
+  security:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions: { contents: read, security-events: write }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: github/codeql-action/init@v3
+        with: { languages: javascript-typescript }
+      - uses: github/codeql-action/analyze@v3
