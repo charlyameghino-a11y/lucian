@@ -5,6 +5,7 @@ on:
     paths: ['production/**', '.github/workflows/production-ci.yml']
   pull_request:
     paths: ['production/**', '.github/workflows/production-ci.yml']
+  workflow_dispatch:
 permissions:
   contents: read
 concurrency:
@@ -17,17 +18,12 @@ jobs:
     services:
       postgres:
         image: postgres:16.6-alpine
-        env:
-          POSTGRES_DB: lucian_test
-          POSTGRES_USER: lucian
-          POSTGRES_PASSWORD: test-password
+        env: { POSTGRES_DB: lucian_test, POSTGRES_USER: lucian, POSTGRES_PASSWORD: test-password }
         ports: ['5432:5432']
         options: >-
           --health-cmd "pg_isready -U lucian -d lucian_test"
           --health-interval 10s --health-timeout 5s --health-retries 5
-    defaults:
-      run:
-        working-directory: production
+    defaults: { run: { working-directory: production } }
     env:
       DATABASE_URL: postgresql://lucian:test-password@127.0.0.1:5432/lucian_test
       LUCIAN_INTERNAL_TOKEN: ci-internal-token-not-for-production
@@ -36,18 +32,12 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
-        with:
-          node-version: '20'
-      - name: Install dependencies
-        run: npm install --ignore-scripts
-      - name: Syntax checks
-        run: npm run check
-      - name: Apply PostgreSQL migration
-        run: psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f migrations/001_lucian.sql
-      - name: Run test suite
-        run: npm test
-      - name: Audit production dependencies
-        run: npm audit --omit=dev --audit-level=high
+        with: { node-version: '20' }
+      - run: npm install --ignore-scripts
+      - run: npm run check
+      - run: psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f migrations/001_lucian.sql
+      - run: npm test
+      - run: npm audit --omit=dev --audit-level=high
       - name: Validate workflow JSON
         run: |
           node - <<'NODE'
@@ -58,6 +48,23 @@ jobs:
             if (workflow.active !== false) throw new Error(`Workflow debe importarse desactivado: ${file}`);
           }
           NODE
+  restore:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    services:
+      postgres:
+        image: postgres:16.6-alpine
+        env: { POSTGRES_DB: postgres, POSTGRES_USER: lucian, POSTGRES_PASSWORD: test-password }
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd "pg_isready -U lucian -d postgres"
+          --health-interval 10s --health-timeout 5s --health-retries 5
+    defaults: { run: { working-directory: production } }
+    env: { PGHOST: 127.0.0.1, PGPORT: 5432, PGUSER: lucian, PGPASSWORD: test-password }
+    steps:
+      - uses: actions/checkout@v4
+      - name: Execute full dump and restore test
+        run: sh test-restore.sh
   docker:
     runs-on: ubuntu-latest
     timeout-minutes: 20
@@ -84,12 +91,9 @@ jobs:
   security:
     runs-on: ubuntu-latest
     timeout-minutes: 10
-    permissions:
-      contents: read
-      security-events: write
+    permissions: { contents: read, security-events: write }
     steps:
       - uses: actions/checkout@v4
       - uses: github/codeql-action/init@v3
-        with:
-          languages: javascript-typescript
+        with: { languages: javascript-typescript }
       - uses: github/codeql-action/analyze@v3
