@@ -7,13 +7,16 @@ on:
         description: "Escribe ENVIAR para confirmar la prueba de correo"
         required: true
         type: string
+  push:
+    branches: [main]
+    paths: ['.github/workflows/test-ci-email.yml']
 
 permissions:
   contents: read
 
 jobs:
   send-test:
-    if: ${{ inputs.confirmation == 'ENVIAR' }}
+    if: ${{ github.event_name == 'push' || inputs.confirmation == 'ENVIAR' }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
