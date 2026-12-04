@@ -1,0 +1,5 @@
+.env
+secrets/*.txt
+!secrets/README.md
+node_modules/
+coverage/
