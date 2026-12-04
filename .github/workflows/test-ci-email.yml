@@ -1,0 +1,65 @@
+name: Test CI Email
+
+on:
+  workflow_dispatch:
+    inputs:
+      confirmation:
+        description: "Escribe ENVIAR para confirmar la prueba de correo"
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  send-test:
+    if: ${{ inputs.confirmation == 'ENVIAR' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Validate notification secrets
+        env:
+          RESEND_API_KEY: ${{ secrets.CI_RESEND_API_KEY }}
+          ALERT_FROM: ${{ secrets.CI_ALERT_FROM }}
+          ALERT_TO: ${{ secrets.CI_ALERT_TO }}
+        run: |
+          test -n "$RESEND_API_KEY" || { echo 'Falta CI_RESEND_API_KEY'; exit 1; }
+          test -n "$ALERT_FROM" || { echo 'Falta CI_ALERT_FROM'; exit 1; }
+          test -n "$ALERT_TO" || { echo 'Falta CI_ALERT_TO'; exit 1; }
+      - name: Send controlled test email
+        env:
+          RESEND_API_KEY: ${{ secrets.CI_RESEND_API_KEY }}
+          ALERT_FROM: ${{ secrets.CI_ALERT_FROM }}
+          ALERT_TO: ${{ secrets.CI_ALERT_TO }}
+          RUN_URL: https://<scrubbed-url-domain>/$%7B%7B github.repository }}/actions/runs/${{ github.run_id }}
+          REPOSITORY: ${{ github.repository }}
+          ACTOR: ${{ github.actor }}
+          SHA: ${{ github.sha }}
+        run: |
+          node - <<'NODE' > /tmp/test-email.json
+          const payload = {
+            from: process.env.ALERT_FROM,
+            to: [process.env.ALERT_TO],
+            subject: '[LUCIAN CI] Prueba controlada de alertas',
+            text: [
+              'Esta es una prueba controlada del canal de alertas de CI de Lucian.',
+              '',
+              `Repositorio: ${process.env.REPOSITORY}`,
+              `Commit: ${process.env.SHA}`,
+              `Ejecutado por: ${process.env.ACTOR}`,
+              `Ejecucion: ${process.env.RUN_URL}`,
+              '',
+              'No representa un fallo real.'
+            ].join('\n')
+          };
+          process.stdout.write(JSON.stringify(payload));
+          NODE
+          response_file=/tmp/resend-response.json
+          status="$(curl --silent --show-error --output "$response_file" --write-out '%{http_code}' \
+            --request POST 'https://<scrubbed-url-domain>/emails' \
+            --header "Authorization: Bearer $RESEND_API_KEY" \
+            --header 'Content-Type: application/json' \
+            --header "Idempotency-Key: lucian-ci-test-${{ github.run_id }}-${{ github.run_attempt }}" \
+            --data-binary @/tmp/test-email.json)"
+          test "$status" -ge 200 -a "$status" -lt 300 || { cat "$response_file"; exit 1; }
+          node -e "const fs=require('fs'); const r=JSON.parse(fs.readFileSync('$response_file','utf8')); if(!r.id) process.exit(1); console.log('Correo de prueba aceptado por Resend. ID:', r.id)"
