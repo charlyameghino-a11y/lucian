@@ -65,6 +65,52 @@ jobs:
       - uses: actions/checkout@v4
       - name: Execute full dump and restore test
         run: sh test-restore.sh
+  restore-alert:
+    if: ${{ always() }}
+    needs: [restore]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - name: Create, update, or close restore alert
+        uses: actions/github-script@v7
+        env:
+          RESTORE_RESULT: ${{ needs.restore.result }}
+        with:
+          script: |
+            const owner = context.repo.owner;
+            const repo = context.repo.repo;
+            const label = 'restore-failure';
+            try {
+              await github.rest.issues.createLabel({ owner, repo, name: label, color: 'B60205', description: 'La prueba automatica de restauracion ha fallado' });
+            } catch (error) {
+              if (error.status !== 422) throw error;
+            }
+            const { data: issues } = await github.rest.issues.listForRepo({ owner, repo, state: 'open', labels: label, per_page: 100 });
+            const runUrl = `${context.serverUrl}/${owner}/${repo}/actions/runs/${context.runId}`;
+            if (process.env.RESTORE_RESULT === 'failure') {
+              const body = [
+                'La prueba automatica de backup y restauracion ha fallado.',
+                '',
+                `- Rama o referencia: ${context.ref}`,
+                `- Commit: ${context.sha}`,
+                `- Actor: ${context.actor}`,
+                `- Ejecucion: ${runUrl}`,
+                '',
+                'No fusionar ni desplegar hasta corregir el restore y obtener una ejecucion verde.'
+              ].join('\n');
+              if (issues.length) {
+                await github.rest.issues.createComment({ owner, repo, issue_number: issues[0].number, body });
+              } else {
+                await github.rest.issues.create({ owner, repo, title: 'ALERTA: fallo en la restauracion automatica', body, labels: [label] });
+              }
+            } else if (process.env.RESTORE_RESULT === 'success' && issues.length) {
+              for (const issue of issues) {
+                await github.rest.issues.createComment({ owner, repo, issue_number: issue.number, body: `La prueba de restauracion se recupero correctamente. Ejecucion: ${runUrl}` });
+                await github.rest.issues.update({ owner, repo, issue_number: issue.number, state: 'closed', state_reason: 'completed' });
+              }
+            }
   docker:
     runs-on: ubuntu-latest
     timeout-minutes: 20
